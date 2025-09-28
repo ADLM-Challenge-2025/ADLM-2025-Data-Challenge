@@ -40,5 +40,6 @@ def setup_app_logger(name="adlm_app", log_file: str | None = None):
 
     return logger
 
-# You can optionally create a default logger for general use if needed elsewhere
-# app_logger = setup_app_logger(name="adlm_app_console")
+# --- THIS IS THE FIX ---
+# Create a default, shared logger instance for the application.
+app_logger = setup_app_logger(name="adlm_app_console")
