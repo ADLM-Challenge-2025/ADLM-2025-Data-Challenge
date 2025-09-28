@@ -1,0 +1,14 @@
+pandas
+openai
+langchain
+langchain-core
+langchain-openai
+langchain-chroma
+langchain-community
+chromadb
+python-dotenv
+tiktoken
+pypdf
+docx2txt
+fastapi
+uvicorn[standard]
