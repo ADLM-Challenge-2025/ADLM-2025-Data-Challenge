@@ -2,3 +2,9 @@
 *.zip
 *.pdf
 *.DS_Store
+.cache
+__pycache__/
+.env
+
+logs/
+vector_store/
