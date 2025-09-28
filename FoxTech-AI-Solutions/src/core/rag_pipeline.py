@@ -29,7 +29,6 @@ RAG_PROMPT_TEMPLATE = PromptTemplate.from_template(RAG_PROMPT_TEMPLATE_STR)
 
 def create_rag_chain(llm: Ollama, vector_store: Chroma, memory: ConversationBufferMemory) -> ConversationalRetrievalChain:
     """Creates the RAG conversational retrieval chain."""
-    # Updated to retrieve the top 5 most relevant documents.
     retriever = vector_store.as_retriever(search_kwargs={"k": 5})
     
     combine_docs_chain_kwargs = {"prompt": RAG_PROMPT_TEMPLATE}
@@ -43,28 +42,51 @@ def create_rag_chain(llm: Ollama, vector_store: Chroma, memory: ConversationBuff
     )
     return chain
 
-def execute_rag_query(chain: ConversationalRetrievalChain, query: str, chat_history: List[Tuple[str, str]]) -> Dict[str, Any]:
-    """Executes a query against the RAG chain."""
+def validate_answer_and_sources(chain: ConversationalRetrievalChain, query: str, chat_history: List[Tuple[str, str]]) -> Dict[str, Any]:
+    """
+    Executes the RAG query and then performs a validation step to decide if sources should be shown.
+    """
     app_logger.info(f"Executing RAG query: {query[:50]}...")
     try:
         response = chain.invoke({"question": query, "chat_history": chat_history})
-        app_logger.info("RAG query successful.")
+        app_logger.info("RAG query successful. Now validating answer...")
+        
+        # --- The Validation Logic ---
+        validation_llm = Ollama(model=LOCAL_CHAT_MODEL, temperature=0.0)
+        validation_prompt_str = """Given the user's question and the generated answer, determine if the answer is a refusal to answer.
+        A refusal is any statement that says the information is not available, cannot be found, or is not in the context.
+        Respond with only the single word 'REFUSAL' or 'ANSWERED'.
+
+        Question: {question}
+        Answer: {answer}
+        
+        Classification:"""
+        
+        validation_prompt = PromptTemplate.from_template(validation_prompt_str)
+        validation_chain = validation_prompt | validation_llm
+        
+        classification = validation_chain.invoke({"question": query, "answer": response["answer"]})
+        
+        app_logger.info(f"Validation classification: '{classification.strip()}'")
+
+        # If the LLM classifies the answer as a refusal, clear the source documents.
+        if "REFUSAL" in classification.upper():
+            app_logger.info("Answer is a refusal. Clearing source documents.")
+            response["source_documents"] = []
+
         return response
+
     except Exception as e:
-        app_logger.error(f"Error in RAG query execution: {e}", exc_info=True)
+        app_logger.error(f"Error in RAG query execution or validation: {e}", exc_info=True)
         return {"answer": "Sorry, an error occurred while processing your request.", "source_documents": []}
 
+
 def format_sources(source_documents: List[Document]) -> str:
-    """Formats source documents for display."""
+    """Formats source documents for display. Will not produce output if the list is empty."""
     if not source_documents:
         return ""
     
-    unique_sources = set()
-    for doc in source_documents:
-        source_path = doc.metadata.get("source")
-        if source_path:
-            source_name = os.path.basename(source_path)
-            unique_sources.add(source_name)
+    unique_sources = {os.path.basename(doc.metadata.get("source", "Unknown")) for doc in source_documents}
             
     if not unique_sources:
         return ""
