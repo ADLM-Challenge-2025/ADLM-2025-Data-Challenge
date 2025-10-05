@@ -10,29 +10,19 @@ from langchain.memory import ConversationBufferMemory
 # --- 1. Page Configuration ---
 st.set_page_config(page_title="ADLM-2025 RAG Chatbot", page_icon="🔬", layout="centered")
 
-# --- 2. Custom CSS for a Polished, Anchored UI ---
+# --- 2. Custom CSS for a Professional Chat UI ---
 st.markdown("""
     <style>
-        /* This provides padding at the bottom of the page to prevent the input from overlapping content */
-        .main > div {
-            padding-bottom: 8rem;
-        }
-        /* This robustly anchors the chat input and styles it correctly */
+        .main .block-container { padding-bottom: 8rem; }
         div[data-testid="stChatInput"] {
             position: fixed;
-            bottom: 1rem;
+            bottom: 0;
             width: 100%;
-            max-width: 740px; /* Max width for centered layout */
+            max-width: 740px;
+            padding: 1rem;
             background-color: #0E1117;
-            border: 1px solid rgba(255, 255, 255, 0.2);
-            border-radius: 0.5rem;
+            border-top: 1px solid rgba(255, 255, 255, 0.2);
             z-index: 100;
-        }
-        /* Removes the red border on focus for the text area */
-        div[data-testid="stChatInput"] textarea:focus {
-            border: none !important;
-            box-shadow: none !important;
-            outline: none !important;
         }
     </style>
 """, unsafe_allow_html=True)
@@ -63,23 +53,23 @@ initialize_session_state()
 # --- 5. Main UI Logic ---
 st.title("🔬 ADLM-2025 RAG Chatbot")
 
-# Display the entire chat history
+# Display the entire chat history from the session state.
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
         if message["role"] == "assistant" and message.get("sources"):
             display_sources_in_expander(message["sources"])
 
-# Main interaction block
+# Main interaction block.
 if prompt := st.chat_input("Ask a question about your documents..."):
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
-        full_response, sources = "", []
-        
-        # The status box provides feedback but does NOT render the final content
+        full_response, sources, is_grounded = "", [], False
+
+        # Use st.status for temporary feedback, but render final content OUTSIDE of it.
         with st.status("Thinking...", expanded=True) as status_box:
             response_placeholder = st.empty()
             try:
@@ -94,26 +84,29 @@ if prompt := st.chat_input("Ask a question about your documents..."):
                         response_placeholder.markdown(full_response + "▌")
                     elif "final_answer" in result:
                         full_response = result["final_answer"]
-                        if not result.get("is_grounded", True):
-                            sources = []
+                        is_grounded = result.get("is_grounded", False)
                 status_box.update(label="Answer generated!", state="complete", expanded=False)
             except Exception as e:
                 app_logger.error(f"Error during RAG execution: {e}", exc_info=True)
-                full_response = "An error occurred. Please check the logs and try again."
-                status_box.update(label="Error", state="error", expanded=False)
-
-        # Render the final content OUTSIDE the status box to ensure it persists
+                full_response = "An error occurred. Please check the logs."
+                status_box.update(label="Error", state="error")
+        
+        # Render the final content OUTSIDE the status box to ensure it persists.
         response_placeholder.markdown(full_response)
-        if sources:
+        
+        # The frontend now decides what to do based on the backend's check.
+        if sources and is_grounded:
             display_sources_in_expander(sources)
+        elif sources and not is_grounded:
+            # Optionally, inform the user if sources were found but not used.
+            st.warning("Sources were found, but the answer could not be fully verified against them.")
 
-    # Add the final, complete message to the session state
+    # Add the final, complete message to the session state.
     st.session_state.messages.append({
         "role": "assistant",
         "content": full_response,
-        "sources": sources
+        "sources": sources if is_grounded else [] # Only save sources if grounded
     })
 
-# --- 6. System Loading Failure ---
 if not all([vector_store, llm]):
     st.error("🔴 **System Failure:** Please check logs and ensure Ollama is running.")
