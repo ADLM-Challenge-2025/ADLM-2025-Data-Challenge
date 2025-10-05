@@ -1,7 +1,7 @@
 # --- Filename: src/core/rag_pipeline.py ---
 
 import os
-from typing import List, Tuple, Dict, Any, Generator
+from typing import List, Dict, Any, Generator
 
 from langchain.chains import ConversationalRetrievalChain
 from langchain.memory import ConversationBufferMemory
@@ -15,9 +15,7 @@ from src.config import LOCAL_CHAT_MODEL
 from src.utils.logger_setup import app_logger
 
 def get_rag_llm(model_name: str = LOCAL_CHAT_MODEL, temperature: float = 0.3) -> Ollama:
-    """
-    Initializes and returns the LLM for RAG, connected to a local Ollama instance.
-    """
+    """Initializes and returns the LLM for RAG, connected to a local Ollama instance."""
     return Ollama(model=model_name, temperature=temperature)
 
 RAG_PROMPT_TEMPLATE_STR = """You are an AI assistant for the ADLM-2025 Data Challenge. Your task is to answer the user's question based ONLY on the provided context.
@@ -33,9 +31,7 @@ Answer:"""
 RAG_PROMPT_TEMPLATE = PromptTemplate.from_template(RAG_PROMPT_TEMPLATE_STR)
 
 def create_rag_chain(llm: Ollama, vector_store: Chroma, memory: ConversationBufferMemory) -> ConversationalRetrievalChain:
-    """
-    Creates the RAG conversational retrieval chain.
-    """
+    """Creates the RAG conversational retrieval chain."""
     retriever = vector_store.as_retriever(search_kwargs={"k": 10})
     
     combine_docs_chain_kwargs = {"prompt": RAG_PROMPT_TEMPLATE}
@@ -43,7 +39,7 @@ def create_rag_chain(llm: Ollama, vector_store: Chroma, memory: ConversationBuff
     chain = ConversationalRetrievalChain.from_llm(
         llm=llm,
         retriever=retriever,
-        memory=memory,
+        memory=memory, # The chain is now aware of the memory object
         return_source_documents=True,
         combine_docs_chain_kwargs=combine_docs_chain_kwargs,
         return_generated_question=True,
@@ -51,83 +47,67 @@ def create_rag_chain(llm: Ollama, vector_store: Chroma, memory: ConversationBuff
     return chain
 
 def _rerank_documents(query: str, documents: List[Document]) -> List[Document]:
-    """
-    Re-ranks a list of documents against a query using a cross-encoder model.
-    """
-    if not documents:
-        return []
-        
+    """Re-ranks a list of documents against a query using a cross-encoder model."""
+    if not documents: return []
     app_logger.info(f"Re-ranking {len(documents)} documents for query: '{query[:50]}...'")
     model = CrossEncoder('cross-encoder/ms-marco-MiniLM-L-6-v2')
-    
     pairs = [[query, doc.page_content] for doc in documents]
     scores = model.predict(pairs)
-    
     doc_scores = list(zip(documents, scores))
     doc_scores.sort(key=lambda x: x[1], reverse=True)
-    
     reranked_docs = [doc for doc, score in doc_scores[:5]]
     app_logger.info("Re-ranking complete.")
     return reranked_docs
 
 
-def execute_rag_pipeline(chain: ConversationalRetrievalChain, query: str, chat_history: List[Tuple[str, str]]) -> Generator[Dict[str, Any], None, None]:
+def execute_rag_pipeline(chain: ConversationalRetrievalChain, query: str) -> Generator[Dict[str, Any], None, None]:
     """
-    Executes the full RAG pipeline as a generator to support streaming.
-
-    This function yields dictionaries at various stages:
-    1.  Yields retrieved source documents.
-    2.  Yields each token of the generated answer.
-    3.  Yields the final validation result (is_grounded flag).
-
-    Args:
-        chain (ConversationalRetrievalChain): The RAG chain object.
-        query (str): The user's question.
-        chat_history (List[Tuple[str, str]]): The history of the conversation.
+    Executes the full RAG pipeline as a generator, yielding status updates and results.
     """
     try:
-        # --- Part 1: Data Retrieval and Preparation (Non-Streaming) ---
-        app_logger.info("Pipeline Step 1: Retrieving and re-ranking documents...")
-        retriever = chain.retriever
-        initial_docs = retriever.invoke(query)
-        reranked_docs = _rerank_documents(query, initial_docs)
+        yield {"status": "Generating a standalone question..."}
+        result = chain.invoke({"question": query})
+        standalone_question = result.get('generated_question', query)
+
+        yield {"status": "Retrieving and re-ranking relevant documents..."}
+        initial_docs = chain.retriever.invoke(standalone_question)
+        reranked_docs = _rerank_documents(standalone_question, initial_docs)
 
         if not reranked_docs:
-            yield {"answer": "I'm sorry, but I couldn't find any relevant information in the documents to answer your question.", "source_documents": []}
+            yield {"answer": "I could not find relevant information in the documents to answer your question.", "source_documents": []}
             return
-
-        question_generator_chain = chain.question_generator
-        new_question_result = question_generator_chain.invoke({"question": query, "chat_history": chat_history})
-        new_question = new_question_result.get('text', query)
-
+        
         yield {"source_documents": reranked_docs}
-
-        # --- Part 2: Answer Generation (Streaming) ---
-        app_logger.info("Pipeline Step 2: Streaming generated answer...")
-        combine_docs_chain = chain.combine_docs_chain
         
+        yield {"status": "Generating the answer..."}
         context = "\n\n".join([doc.page_content for doc in reranked_docs])
-        
-        # Manually invoke the components to enable streaming from the LLM
-        prompt = RAG_PROMPT_TEMPLATE.format(context=context, question=new_question)
-        llm = get_rag_llm() # Get a fresh LLM instance for streaming
+        prompt = RAG_PROMPT_TEMPLATE.format(context=context, question=standalone_question)
+        llm = get_rag_llm()
         
         full_answer = ""
         for token in llm.stream(prompt):
             full_answer += token
             yield {"answer_token": token}
-        
-        # --- Part 3: Validation (Non-Streaming) ---
-        app_logger.info("Pipeline Step 3: Validating answer...")
+
+        yield {"status": "Validating the answer against sources..."}
         validation_llm = Ollama(model=LOCAL_CHAT_MODEL, temperature=0.0)
-        validation_prompt_str = """Given the question and answer, and the context they were based on, determine if the answer is factually supported by the context.
-        Respond with only the single word 'GROUNDED' or 'NOT_GROUNDED'.
-        Context: {context}\n---\nQuestion: {question}\n---\nAnswer: {answer}\nClassification:"""
+        validation_prompt_str = """Review the provided context and the answer. Is the answer directly supported by the information in the context?
+        The answer does not need to use the exact same words, but its claims must be verifiable from the context.
+        Respond with only the single word 'GROUNDED' if it is supported, or 'NOT_GROUNDED' if it is not.
+
+        Context: {context}
+        ---
+        Question: {question}
+        ---
+        Answer: {answer}
+
+        Classification:"""
         validation_prompt = PromptTemplate.from_template(validation_prompt_str)
         validation_chain = validation_prompt | validation_llm
-        
-        classification = validation_chain.invoke({"context": context, "question": query, "answer": full_answer})
+        classification = validation_chain.invoke({"context": context, "question": standalone_question, "answer": full_answer})
         is_grounded = "NOT_GROUNDED" not in classification.upper()
+
+        chain.memory.save_context({"question": query}, {"answer": full_answer})
         
         yield {"final_answer": full_answer, "is_grounded": is_grounded}
 

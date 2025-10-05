@@ -3,11 +3,12 @@
 import streamlit as st
 import os
 from langchain_core.documents import Document
-from typing import List, Dict, Any
+from typing import List, Dict
 
-def display_sources(sources: List[Document]):
+def display_sources_in_expander(sources: List[Document]):
     """
-    Displays the source documents in an interactive expander format in the Streamlit sidebar.
+    Formats and displays source documents inside a Streamlit expander.
+    This is designed to be called directly within a chat message.
 
     Args:
         sources (List[Document]): A list of source document objects.
@@ -15,30 +16,14 @@ def display_sources(sources: List[Document]):
     if not sources:
         return
 
-    st.subheader("Source Documents")
-
-    # Use a dictionary to group content by source file and page
-    grouped_sources: Dict[str, Dict[int, List[str]]] = {}
-    for doc in sources:
-        source_name = os.path.basename(doc.metadata.get("source", "Unknown"))
-        page_number = doc.metadata.get("page", -1)
-        
-        if source_name not in grouped_sources:
-            grouped_sources[source_name] = {}
-        if page_number not in grouped_sources[source_name]:
-            grouped_sources[source_name][page_number] = []
-        
-        grouped_sources[source_name][page_number].append(doc.page_content)
-
-    # Sort by filename for consistent display
-    for source_name in sorted(grouped_sources.keys()):
-        pages = grouped_sources[source_name]
-        # Sort by page number
-        for page_number in sorted(pages.keys()):
-            # Add 1 for human-readable page numbers
-            display_page = page_number + 1 if isinstance(page_number, int) and page_number >= 0 else "N/A"
+    with st.expander("📚 View Sources"):
+        for doc in sorted(sources, key=lambda x: x.metadata.get("source", "")):
+            source_name = os.path.basename(doc.metadata.get("source", "Unknown"))
+            page_number = doc.metadata.get("page", -1)
+            display_page = f" (Page: {page_number + 1})" if page_number >= 0 else ""
             
-            with st.expander(f"📄 {source_name}  (Page: {display_page})"):
-                # Join all content snippets from the same page
-                full_content = "\n\n---\n\n".join(pages[page_number])
-                st.markdown(full_content)
+            # Create a clean, one-line snippet
+            content_snippet = ' '.join(doc.page_content.strip().split())[:250]
+            
+            st.markdown(f"**{source_name}**{display_page}")
+            st.info(f"*{content_snippet}...*")
