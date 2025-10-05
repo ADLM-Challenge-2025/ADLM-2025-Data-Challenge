@@ -18,11 +18,14 @@ def get_rag_llm(model_name: str = LOCAL_CHAT_MODEL, temperature: float = 0.3) ->
     """Initializes and returns the LLM for RAG, connected to a local Ollama instance."""
     return Ollama(model=model_name, temperature=temperature)
 
-RAG_PROMPT_TEMPLATE_STR = """You are an AI assistant for the ADLM-2025 Data Challenge. Your task is to answer the user's question based ONLY on the provided context.
-Provide a clear and concise answer. If the context contains relevant details, summarize them.
+RAG_PROMPT_TEMPLATE_STR = """You are an AI assistant for the ADLM-2025 Data Challenge. Your task is to answer the user's question based ONLY on the provided context and the recent conversation history.
+Provide a clear, detailed, and concise answer. If the user is asking to expand on a previous point, use both the new context and the previous conversation to provide a comprehensive explanation.
 If the information is not in the context, state that you cannot answer based on the provided documents. Do not make up information.
 
-Context:
+Previous Conversation:
+{chat_history}
+
+Context from Documents:
 {context}
 
 ---
@@ -62,10 +65,10 @@ def _rerank_documents(query: str, documents: List[Document]) -> List[Document]:
 
 def execute_rag_pipeline(chain: ConversationalRetrievalChain, query: str) -> Generator[Dict[str, Any], None, None]:
     """
-    Executes the full RAG pipeline as a generator, yielding status updates and results.
+    Executes the full RAG pipeline, yielding status updates and results.
     """
     try:
-        yield {"status": "Generating a standalone question..."}
+        yield {"status": "Analyzing conversation history..."}
         result = chain.invoke({"question": query})
         standalone_question = result.get('generated_question', query)
 
@@ -81,7 +84,8 @@ def execute_rag_pipeline(chain: ConversationalRetrievalChain, query: str) -> Gen
         
         yield {"status": "Generating the answer..."}
         context = "\n\n".join([doc.page_content for doc in reranked_docs])
-        prompt = RAG_PROMPT_TEMPLATE.format(context=context, question=standalone_question)
+        chat_history_str = "\n".join([f"{msg.type}: {msg.content}" for msg in chain.memory.chat_memory.messages])
+        prompt = RAG_PROMPT_TEMPLATE.format(chat_history=chat_history_str, context=context, question=standalone_question)
         llm = get_rag_llm()
         
         full_answer = ""
@@ -91,24 +95,18 @@ def execute_rag_pipeline(chain: ConversationalRetrievalChain, query: str) -> Gen
 
         yield {"status": "Validating the answer against sources..."}
         validation_llm = Ollama(model=LOCAL_CHAT_MODEL, temperature=0.0)
-        validation_prompt_str = """Review the provided context and the answer. Is the answer directly supported by the information in the context?
-        The answer does not need to use the exact same words, but its claims must be verifiable from the context.
-        Respond with only the single word 'GROUNDED' if it is supported, or 'NOT_GROUNDED' if it is not.
-
-        Context: {context}
-        ---
-        Question: {question}
-        ---
-        Answer: {answer}
-
-        Classification:"""
+        validation_prompt_str = """Review the provided context and the answer. Is the answer directly supported by the context? Respond with only 'GROUNDED' or 'NOT_GROUNDED'.
+        Context: {context}\n---\nAnswer: {answer}\nClassification:"""
         validation_prompt = PromptTemplate.from_template(validation_prompt_str)
         validation_chain = validation_prompt | validation_llm
-        classification = validation_chain.invoke({"context": context, "question": standalone_question, "answer": full_answer})
-        is_grounded = "NOT_GROUNDED" not in classification.upper()
+        classification = validation_chain.invoke({"context": context, "answer": full_answer})
+    
+        is_grounded = "GROUNDED" in classification.upper()
 
+        # Update memory
         chain.memory.save_context({"question": query}, {"answer": full_answer})
         
+        # We yield the final answer AND the result of the check. We do not delete anything.
         yield {"final_answer": full_answer, "is_grounded": is_grounded}
 
     except Exception as e:
