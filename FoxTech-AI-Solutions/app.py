@@ -60,18 +60,21 @@ for message in st.session_state.messages:
         if message["role"] == "assistant" and message.get("sources"):
             display_sources_in_expander(message["sources"])
 
-# Main interaction block.
+# Main interaction block
 if prompt := st.chat_input("Ask a question about your documents..."):
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
+        # 1. Create placeholders for the FINAL content FIRST, outside the status box.
+        response_placeholder = st.empty()
+        sources_placeholder = st.empty()
+        
         full_response, sources, is_grounded = "", [], False
 
-        # Use st.status for temporary feedback, but render final content OUTSIDE of it.
+        # 2. Use st.status ONLY for displaying the temporary status label.
         with st.status("Thinking...", expanded=True) as status_box:
-            response_placeholder = st.empty()
             try:
                 generator = execute_rag_pipeline(st.session_state.rag_chain, prompt)
                 for result in generator:
@@ -81,32 +84,29 @@ if prompt := st.chat_input("Ask a question about your documents..."):
                         sources = result["source_documents"]
                     elif "answer_token" in result:
                         full_response += result["answer_token"]
+                        # Write the streaming text to the permanent placeholder.
                         response_placeholder.markdown(full_response + "▌")
                     elif "final_answer" in result:
                         full_response = result["final_answer"]
                         is_grounded = result.get("is_grounded", False)
+
+                # 3. Once done, the status box will collapse, but it contains NO content.
                 status_box.update(label="Answer generated!", state="complete", expanded=False)
+
             except Exception as e:
                 app_logger.error(f"Error during RAG execution: {e}", exc_info=True)
                 full_response = "An error occurred. Please check the logs."
                 status_box.update(label="Error", state="error")
         
-        # Render the final content OUTSIDE the status box to ensure it persists.
+        # 4. Render the final, complete content into the permanent placeholders.
         response_placeholder.markdown(full_response)
-        
-        # The frontend now decides what to do based on the backend's check.
         if sources and is_grounded:
-            display_sources_in_expander(sources)
-        elif sources and not is_grounded:
-            # Optionally, inform the user if sources were found but not used.
-            st.warning("Sources were found, but the answer could not be fully verified against them.")
+            with sources_placeholder.container():
+                 display_sources_in_expander(sources)
 
-    # Add the final, complete message to the session state.
+    # Add the final message to the session state for history.
     st.session_state.messages.append({
         "role": "assistant",
         "content": full_response,
-        "sources": sources if is_grounded else [] # Only save sources if grounded
+        "sources": sources if is_grounded else []
     })
-
-if not all([vector_store, llm]):
-    st.error("🔴 **System Failure:** Please check logs and ensure Ollama is running.")
