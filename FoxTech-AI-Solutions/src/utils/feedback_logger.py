@@ -2,7 +2,7 @@
 
 import logging
 import os
-from typing import List
+from typing import List, Optional
 from langchain_core.documents import Document
 from src.config import APP_ROOT_DIR
 
@@ -61,12 +61,19 @@ def log_interaction(question: str, answer: str, sources: List[Document], feedbac
     clean_question = " ".join(question.split())
     clean_answer = " ".join(answer.split())
     
+    # Determine the validation status string for the log
+    if is_refusal is None:
+        validation_status = "UNKNOWN"
+    else:
+        validation_status = "REFUSAL" if is_refusal else "ANSWERED"
+    
     log_message = (
         "---\n"
         f"INTERACTION:\n"
         f"  - QUESTION: \"{clean_question}\"\n"
         f"  - RESPONSE: \"{clean_answer}\"\n"
         f"  - SOURCES: {_format_sources_for_log(sources)}\n"
+        f"  - VALIDATION: {validation_status}\n"
         f"  - FEEDBACK: {feedback.upper()}\n"
         "---"
     )
