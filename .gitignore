@@ -10,3 +10,4 @@ logs/
 vector_store/
 .venv/
 venv/
+.vscode
