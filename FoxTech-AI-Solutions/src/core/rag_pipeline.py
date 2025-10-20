@@ -1,4 +1,7 @@
-# --- Filename: src/core/rag_pipeline.py ---
+# RAG Pipeline Core Module
+# 
+# This module implements the Retrieval-Augmented Generation pipeline for document-based
+# question answering, including document retrieval, re-ranking, and response generation.
 
 import os
 from typing import List, Dict, Any, Generator
@@ -42,7 +45,7 @@ def create_rag_chain(llm: Ollama, vector_store: Chroma, memory: ConversationBuff
     chain = ConversationalRetrievalChain.from_llm(
         llm=llm,
         retriever=retriever,
-        memory=memory, # The chain is now aware of the memory object
+        memory=memory,  # Enable conversation context awareness
         return_source_documents=True,
         combine_docs_chain_kwargs=combine_docs_chain_kwargs,
         return_generated_question=True,
@@ -69,8 +72,12 @@ def execute_rag_pipeline(chain: ConversationalRetrievalChain, query: str) -> Gen
     """
     try:
         yield {"status": "Analyzing conversation history..."}
-        result = chain.invoke({"question": query})
-        standalone_question = result.get('generated_question', query)
+        question_generator_chain = chain.question_generator
+        if chain.memory.chat_memory.messages:
+             new_question_result = question_generator_chain.invoke({"question": query, "chat_history": chain.memory.chat_memory.messages})
+             standalone_question = new_question_result.get('text', query)
+        else:
+             standalone_question = query
 
         yield {"status": "Retrieving and re-ranking relevant documents..."}
         initial_docs = chain.retriever.invoke(standalone_question)
@@ -93,20 +100,24 @@ def execute_rag_pipeline(chain: ConversationalRetrievalChain, query: str) -> Gen
             full_answer += token
             yield {"answer_token": token}
 
-        yield {"status": "Validating the answer against sources..."}
+        yield {"status": "Validating the answer ..."}
         validation_llm = Ollama(model=LOCAL_CHAT_MODEL, temperature=0.0)
-        validation_prompt_str = """Review the provided context and the answer. Is the answer directly supported by the context? Respond with only 'GROUNDED' or 'NOT_GROUNDED'.
-        Context: {context}\n---\nAnswer: {answer}\nClassification:"""
+        validation_prompt_str = """Given the question and the generated answer, determine if the answer is directly supported by the context.
+        If the answer is not supported or if the question cannot be answered based on the provided documents, classify it as not grounded.
+        Respond with only the single word 'GROUNDED' or 'NOT_GROUNDED'.
+        Question: {question}
+        
+        Answer: {answer}
+        
+        Classification:"""
         validation_prompt = PromptTemplate.from_template(validation_prompt_str)
         validation_chain = validation_prompt | validation_llm
-        classification = validation_chain.invoke({"context": context, "answer": full_answer})
-    
+        classification = validation_chain.invoke({"question": standalone_question, "answer": full_answer})
         is_grounded = "GROUNDED" in classification.upper()
 
-        # Update memory
+        # Store conversation in memory for context continuity
         chain.memory.save_context({"question": query}, {"answer": full_answer})
         
-        # We yield the final answer AND the result of the check. We do not delete anything.
         yield {"final_answer": full_answer, "is_grounded": is_grounded}
 
     except Exception as e:

@@ -1,4 +1,7 @@
-# --- Filename: src/utils/feedback_logger.py ---
+# Feedback Logger Module
+# 
+# This module provides functionality to log user interactions with the RAG chatbot,
+# including questions, answers, sources, and user feedback for analysis and improvement.
 
 import logging
 import os
@@ -19,13 +22,13 @@ def setup_feedback_logger():
 
     logger = logging.getLogger("user_feedback")
     
-    # Prevent duplicate handlers from being added on multiple runs
+    # Clear existing handlers to prevent duplicate logging on multiple function calls
     if logger.hasHandlers():
         logger.handlers.clear()
         
     logger.setLevel(logging.INFO)
     
-    # Use a simple formatter for clean, readable logs
+    # Configure a clean formatter that shows timestamp and message without technical metadata
     formatter = logging.Formatter(
         "%(asctime)s - %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S"
@@ -41,11 +44,11 @@ def _format_sources_for_log(sources: List[Document]) -> str:
     """Converts a list of Document objects into a clean string of filenames."""
     if not sources:
         return "[]"
-    # Create a sorted list of unique source filenames
+    # Extract unique source filenames and sort them for consistent logging
     unique_sources = sorted(list({os.path.basename(doc.metadata.get("source", "Unknown")) for doc in sources}))
     return str(unique_sources)
 
-def log_interaction(question: str, answer: str, sources: List[Document], feedback: str):
+def log_interaction(question: str, answer: str, sources: List[Document], feedback: str, is_grounded: str = None):
     """
     Logs a single user-bot interaction to the feedback log file.
 
@@ -54,18 +57,19 @@ def log_interaction(question: str, answer: str, sources: List[Document], feedbac
         answer (str): The model's generated answer.
         sources (List[Document]): The source documents used.
         feedback (str): The user's feedback ('like' or 'dislike').
+        is_grounded (str): Whether the answer was classified as grounded or not.
     """
     feedback_logger = setup_feedback_logger()
     
-    # Sanitize inputs to prevent issues with newlines in the log
+    # Clean up text by normalizing whitespace to ensure proper log formatting
     clean_question = " ".join(question.split())
     clean_answer = " ".join(answer.split())
     
-    # Determine the validation status string for the log
-    if is_refusal is None:
+    # Set validation status based on whether the answer was grounded in sources
+    if is_grounded is None:
         validation_status = "UNKNOWN"
     else:
-        validation_status = "REFUSAL" if is_refusal else "ANSWERED"
+        validation_status = is_grounded
     
     log_message = (
         "---\n"
